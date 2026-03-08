@@ -14,6 +14,7 @@
 #include "OnlineSessionSettings.h"
 #include "OnlineSubsystem.h"
 #include "OnlineSubsystemUtils.h"
+#include "Online/OnlineSessionNames.h"
 
 AMenuSystemCharacter::AMenuSystemCharacter()
 {
@@ -63,6 +64,8 @@ AMenuSystemCharacter::AMenuSystemCharacter()
 	}
 	
 	CreateSessionCompleteDelegate.BindUObject(this,&AMenuSystemCharacter::OnCreateSessionCompleted);
+	FindSessionCompleteDelegate.BindUObject(this,&AMenuSystemCharacter::OnFindSessionCompleted);
+	JoinSessionCompleteDelegate.BindUObject(this,&AMenuSystemCharacter::OnJoinSessionCompleted);
 }
 
 void AMenuSystemCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
@@ -155,7 +158,6 @@ void AMenuSystemCharacter::CreateSession()
 	{
 		SessionInterface = OnlineSubsystem->GetSessionInterface();
 	}
-
 	if (!SessionInterface.IsValid())
 	{
 		return;
@@ -167,7 +169,7 @@ void AMenuSystemCharacter::CreateSession()
 	}
 	
 	SessionInterface->AddOnCreateSessionCompleteDelegate_Handle(CreateSessionCompleteDelegate);
-
+	//FOnlineSessionSettings中包含FOnlineSessionSetting这个结构体
 	TSharedPtr<FOnlineSessionSettings> SessionSettings = MakeShareable(new FOnlineSessionSettings());
 	SessionSettings->NumPublicConnections = 4;
 	SessionSettings->bIsLANMatch = false;
@@ -176,8 +178,30 @@ void AMenuSystemCharacter::CreateSession()
 	SessionSettings->bShouldAdvertise = true;
 	SessionSettings->bUsesPresence = true;
 	SessionSettings->bUseLobbiesIfAvailable = true;
+	SessionSettings->Set(FName("MatchType"),FString("FreeForAll"),EOnlineDataAdvertisementType::ViaOnlineServiceAndPing);
 	const ULocalPlayer* LocalPlayer = GetWorld()->GetFirstLocalPlayerFromController();
 	SessionInterface->CreateSession(*LocalPlayer->GetPreferredUniqueNetId(),NAME_GameSession,*SessionSettings);
+}
+
+void AMenuSystemCharacter::JoinGameSession()
+{
+	IOnlineSubsystem* OnlineSubsystem = Online::GetSubsystem(GetWorld());
+	IOnlineSessionPtr SessionInterface;
+	if (OnlineSubsystem)
+	{
+		SessionInterface = OnlineSubsystem->GetSessionInterface();
+	}
+	if (!SessionInterface.IsValid())
+	{
+		return;
+	}
+	SessionInterface->AddOnFindSessionsCompleteDelegate_Handle(FindSessionCompleteDelegate);
+	SessionSearch = MakeShareable(new FOnlineSessionSearch());
+	SessionSearch->bIsLanQuery = false;
+	SessionSearch->MaxSearchResults = 10000;
+	SessionSearch->QuerySettings.Set(SEARCH_LOBBIES, true, EOnlineComparisonOp::Equals);
+	const ULocalPlayer* LocalPlayer = GetWorld()->GetFirstLocalPlayerFromController();
+	SessionInterface->FindSessions(*LocalPlayer->GetPreferredUniqueNetId(),SessionSearch.ToSharedRef());
 }
 
 void AMenuSystemCharacter::OnCreateSessionCompleted(FName SessionName, bool bWasSuccessful)
@@ -188,6 +212,12 @@ void AMenuSystemCharacter::OnCreateSessionCompleted(FName SessionName, bool bWas
 		{
 			GEngine->AddOnScreenDebugMessage(-1,15.f,FColor::Blue,FString::Printf(TEXT("Success Create Session %s"),*SessionName.ToString()));
 		}
+		UWorld* World = GetWorld();
+		if (World)
+		{
+			World->ServerTravel("/Game/ThirdPerson/Lobby?listen");
+		}
+	
 	}else
 	{
 		if (GEngine)
@@ -195,4 +225,85 @@ void AMenuSystemCharacter::OnCreateSessionCompleted(FName SessionName, bool bWas
 			GEngine->AddOnScreenDebugMessage(-1,15.f,FColor::Blue,FString::Printf(TEXT("Failed Create Session")));
 		}
 	}
+}
+
+void AMenuSystemCharacter::OnFindSessionCompleted(bool bWasSuccessful)
+{
+	IOnlineSubsystem* OnlineSubsystem = Online::GetSubsystem(GetWorld());
+	IOnlineSessionPtr SessionInterface;
+	if (OnlineSubsystem)
+	{
+		SessionInterface = OnlineSubsystem->GetSessionInterface();
+	}
+	if (!SessionInterface.IsValid())
+	{
+		return;
+	}
+	for (FOnlineSessionSearchResult& SearchResult : SessionSearch->SearchResults)
+	{
+		FString Id = SearchResult.GetSessionIdStr();
+		FString User = SearchResult.Session.OwningUserName;
+		FString MatchType;
+		SearchResult.Session.SessionSettings.Get(FName("MatchType"),MatchType);
+		if (GEngine)
+		{
+			GEngine->AddOnScreenDebugMessage(-1,12.f,FColor::Green,FString::Printf(TEXT("Session ID %s , UserName %s"),*Id,*User));
+		}
+		//对比是否是选择加入的会话（一般用游戏模式对比）
+		if (MatchType == FString("FreeForAll"))
+		{
+			if (GEngine)
+			{
+				GEngine->AddOnScreenDebugMessage(-1,12.f,FColor::Green,FString::Printf(TEXT("Session MatchType %s"),*MatchType));
+			}
+			SessionInterface->AddOnJoinSessionCompleteDelegate_Handle(JoinSessionCompleteDelegate);
+			const ULocalPlayer* LocalPlayer = GetWorld()->GetFirstLocalPlayerFromController();
+			SessionInterface->JoinSession(*LocalPlayer->GetPreferredUniqueNetId(),NAME_GameSession,SearchResult);
+		}
+	}
+}
+
+void AMenuSystemCharacter::OnJoinSessionCompleted(FName SessionName, EOnJoinSessionCompleteResult::Type Result)
+{
+	IOnlineSubsystem* OnlineSubsystem = Online::GetSubsystem(GetWorld());
+	IOnlineSessionPtr SessionInterface;
+	if (OnlineSubsystem)
+	{
+		SessionInterface = OnlineSubsystem->GetSessionInterface();
+	}
+	if (!SessionInterface.IsValid())
+	{
+		return;
+	}
+	FString Address;
+	//获取IP地址
+	if (SessionInterface->GetResolvedConnectString(NAME_GameSession,Address))
+	{
+		if (GEngine)
+		{
+			GEngine->AddOnScreenDebugMessage(-1,12.f,FColor::Yellow,FString::Printf(TEXT("Session Address %s"),*Address));
+		}
+		APlayerController* PlayerController = GetGameInstance()->GetFirstLocalPlayerController();
+		//加入会话（其实JoinSession已经加入了，这次是将地图以及人物放进去）
+		if (PlayerController)
+		{
+			GEngine->AddOnScreenDebugMessage(-1,10.f,FColor::Yellow,FString::Printf(TEXT("%s"),LexToString(Result)));
+			PlayerController->ClientTravel(Address,TRAVEL_Absolute);
+		}
+	}
+}
+
+IOnlineSessionPtr AMenuSystemCharacter::GetOnlineSessionInterface()
+{
+	IOnlineSubsystem* OnlineSubsystem = Online::GetSubsystem(GetWorld());
+	IOnlineSessionPtr SessionInterface;
+	if (OnlineSubsystem)
+	{
+		SessionInterface = OnlineSubsystem->GetSessionInterface();
+	}
+	if (!SessionInterface.IsValid())
+	{
+		return nullptr;
+	}
+	return SessionInterface;
 }

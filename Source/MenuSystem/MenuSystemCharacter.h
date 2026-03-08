@@ -93,15 +93,30 @@ public:
 
 	/** Returns FollowCamera subobject **/
 	FORCEINLINE class UCameraComponent* GetFollowCamera() const { return FollowCamera; }
-public:
+protected:
 	//不是自己创建的共享指针最好随用随拿，尽量不要握在手里
 	//TSharedPtr<IOnlineSession, ESPMode::ThreadSafe> SessionInterface;
 
 	UFUNCTION(BlueprintCallable)
 	void CreateSession();
 
+	UFUNCTION(BlueprintCallable)
+	void JoinGameSession();
+
 	void OnCreateSessionCompleted(FName SessionName,bool bWasSuccessful);
+
+	void OnFindSessionCompleted(bool bWasSuccessful);
+
+	void OnJoinSessionCompleted(FName SessionName, EOnJoinSessionCompleteResult::Type Result);
+
+	IOnlineSessionPtr GetOnlineSessionInterface();
 private:
 	FOnCreateSessionCompleteDelegate CreateSessionCompleteDelegate;
+
+	FOnFindSessionsCompleteDelegate FindSessionCompleteDelegate;
+
+	FOnJoinSessionCompleteDelegate JoinSessionCompleteDelegate;
+
+	TSharedPtr<FOnlineSessionSearch> SessionSearch;
 };
 
